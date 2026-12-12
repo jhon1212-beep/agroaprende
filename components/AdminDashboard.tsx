@@ -22,6 +22,34 @@ const STATUS: Record<AdminUserRow["status"], { label: string; cls: string }> = {
 const fmtDate = (s: string | null) =>
   s ? new Date(s).toLocaleString("es-PE", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }) : "—";
 
+function AiStatus() {
+  const [st, setSt] = useState<{ ok: boolean; provider: string | null; message: string } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const check = useCallback(async () => {
+    setBusy(true);
+    try {
+      const r = await fetch("/api/admin/ai-check", { cache: "no-store" });
+      setSt(await r.json());
+    } catch {
+      setSt({ ok: false, provider: null, message: "No se pudo verificar (sin conexión)." });
+    } finally {
+      setBusy(false);
+    }
+  }, []);
+  useEffect(() => {
+    check();
+  }, [check]);
+  return (
+    <div className={`alert ${!st ? "info" : st.ok ? "ok" : "warn"} row between wrap`}>
+      <span>
+        🤖 <b>Estado de la IA:</b>{" "}
+        {!st ? "verificando…" : `${st.provider ? (st.provider === "gemini" ? "Google Gemini" : "Claude") + " · " : ""}${st.message}`}
+      </span>
+      <button className="btn ghost sm" onClick={check} disabled={busy}>{busy ? "Probando…" : "Probar de nuevo"}</button>
+    </div>
+  );
+}
+
 function Pct({ v }: { v: number | null }) {
   return <b style={{ color: pctColor(v) }}>{v === null ? "—" : v + "%"}</b>;
 }
@@ -86,6 +114,7 @@ export default function AdminDashboard() {
         !error && <div className="spinner" />
       ) : (
         <div className="stack">
+          <AiStatus />
           <div className="grid four" style={{ gridTemplateColumns: undefined }}>
             <div className="card stat"><b>{data.kpis.users}</b><span>participantes registrados</span></div>
             <div className="card stat"><b>{data.kpis.activeToday}</b><span>activos hoy</span></div>

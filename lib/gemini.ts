@@ -93,3 +93,21 @@ export async function geminiJSON(system: string, prompt: string): Promise<unknow
     clearTimeout(timer);
   }
 }
+
+// Prueba corta de conexión (para el panel de administrador)
+export async function geminiPing(): Promise<{ ok: boolean; model?: string; message: string }> {
+  try {
+    const r = await call("generateContent", body("Responde solo: OK", [{ role: "user", content: "Prueba" }], false));
+    const d = await r.json();
+    const text = (d?.candidates?.[0]?.content?.parts ?? []).map((p: { text?: string }) => p.text ?? "").join("").trim();
+    return { ok: true, model: workingModel ?? undefined, message: `Gemini responde correctamente (${workingModel}): "${text.slice(0, 40)}"` };
+  } catch (e) {
+    const msg = String((e as Error).message || e);
+    let hint = msg;
+    if (/API_KEY_INVALID|API key not valid|400/.test(msg)) hint = "La clave GEMINI_API_KEY no es válida. Revisa que la copiaste completa (empieza con AIza) y sin espacios.";
+    else if (/429|RESOURCE_EXHAUSTED|quota/i.test(msg)) hint = "Se agotó el cupo gratuito por ahora (por minuto o por día). Se renueva solo; mientras tanto el tutor usa el modo básico.";
+    else if (/403|PERMISSION_DENIED/.test(msg)) hint = "Google rechazó la clave (permiso denegado). Crea una nueva clave en aistudio.google.com/apikey.";
+    else if (/404/.test(msg)) hint = "No se encontró el modelo. Borra la variable GEMINI_MODEL en Vercel o usa gemini-flash-latest.";
+    return { ok: false, message: hint, detail: msg.slice(0, 300) } as { ok: boolean; message: string };
+  }
+}
