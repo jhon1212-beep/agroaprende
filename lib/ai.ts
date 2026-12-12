@@ -2,6 +2,7 @@ import Anthropic from "@anthropic-ai/sdk";
 import { z } from "zod";
 import { CAPSULES, getCapsule, getModule, type Question, PASS_PCT, DAILY_GOAL_MIN } from "./content";
 import type { Progress } from "./stats";
+import { examSimilarity, forbiddenScenarios, SIMILARITY_LIMIT } from "./similarity";
 
 export const MODEL = process.env.ANTHROPIC_MODEL || "claude-opus-5-5";
 export const aiEnabled = () => !!process.env.ANTHROPIC_API_KEY;
@@ -38,7 +39,7 @@ ${weak}`;
 
 const SYLLABUS = CAPSULES.map((c) => `- [${c.id}] ${c.title}: ${c.keyFact}`).join("\n");
 
-const TUTOR_SYSTEM = `Eres "AgroTutor", el tutor de inteligencia artificial de AgroAprende, una app de microlearning para técnicos e ingenieros agroindustriales del Perú.
+const TUTOR_SYSTEM = () => `Eres "AgroTutor", el tutor de inteligencia artificial de AgroAprende, una app de microlearning para técnicos e ingenieros agroindustriales del Perú.
 Áreas: (1) empaque e industrialización, (2) gestión térmica y cadena de frío, (3) higiene y seguridad en planta.
 
 Cómo enseñas:
@@ -50,10 +51,14 @@ Cómo enseñas:
 - Cuando te pidan practicar, plantea UNA pregunta de opción múltiple nueva (A-D), espera la respuesta y luego retroalimenta.
 - Si preguntan algo fuera de estas áreas, redirige amablemente al temario.
 - Nunca inventes datos de normas; si no estás seguro, dilo.
+- Cuando plantees preguntas de práctica, usa casos similares que desarrollen el principio, pero con otro producto, otro síntoma u otro ángulo (prevención, verificación, cálculo). No reproduzcas casos típicos de examen.
 - No uses tablas grandes ni encabezados; usa texto simple con viñetas y **negritas** puntuales.
 
 Temario de la app (cápsulas):
-${SYLLABUS}`;
+${SYLLABUS}
+
+Escenarios de la prueba de evaluación que NO debes reproducir ni parafrasear en tus preguntas de práctica (sí puedes enseñar los principios técnicos que los explican, con otros casos):
+${forbiddenScenarios()}`;
 
 export type ChatMsg = { role: "user" | "assistant"; content: string };
 
@@ -67,7 +72,7 @@ export function tutorStream(contextText: string, history: ChatMsg[]): ReadableSt
           max_tokens: 4000,
           output_config: { effort: "low" },
           system: [
-            { type: "text", text: TUTOR_SYSTEM, cache_control: { type: "ephemeral" } },
+            { type: "text", text: TUTOR_SYSTEM(), cache_control: { type: "ephemeral" } },
             { type: "text", text: "Datos actuales del participante:\n" + contextText },
           ],
           messages: history,
@@ -180,7 +185,7 @@ export function bankPractice(capsuleId: string): Question[] {
 
 export async function aiPractice(capsuleId: string, missed: string[]): Promise<Question[]> {
   const cap = getCapsule(capsuleId)!;
-  const prompt = `Genera 5 preguntas NUEVAS de opción múltiple para reforzar la cápsula "${cap.title}" (${getModule(cap.moduleId)?.title}).
+  const prompt = `Genera 7 preguntas NUEVAS de opción múltiple para reforzar la cápsula "${cap.title}" (${getModule(cap.moduleId)?.title}).
 
 Contenido de la cápsula:
 ${cap.points.map((x) => "- " + x).join("\n")}
@@ -188,16 +193,21 @@ Idea clave: ${cap.keyFact}
 Error común: ${cap.commonError}
 ${missed.length ? `\nEl participante falló recientemente en estas preguntas (refuerza esos conceptos con escenarios DIFERENTES, sin copiarlas):\n${missed.map((m) => "- " + m).join("\n")}` : ""}
 
-Requisitos:
-- Nivel técnico/ingeniería, contexto de plantas agroindustriales del Perú (conservas, pulpas, frutas, hortalizas, bebidas).
-- Cada pregunta plantea un caso breve y realista distinto (otro producto, otro equipo, otra situación) y pide una causa, una acción o un criterio técnico.
-- Exactamente 4 alternativas plausibles, una sola correcta; varía la posición de la correcta.
-- No repitas enunciados del contenido ni preguntas típicas de examen; evita alternativas tipo "todas las anteriores".
+OBJETIVO PEDAGÓGICO: casos SIMILARES que desarrollen el mismo principio técnico, pero NUNCA idénticos a una prueba de evaluación. Los participantes rendirán después una prueba con los escenarios listados abajo; si tus preguntas se parecen a ellos se genera sesgo de memorización y se invalida la investigación.
+
+Escenarios PROHIBIDOS (no los reproduzcas ni los parafrasees; no uses la misma combinación de producto + síntoma + pregunta):
+${forbiddenScenarios()}
+
+Cómo lograr casos similares pero distintos:
+- Cambia el ángulo: prevención, verificación, registro, cálculo sencillo, interpretación de un dato, consecuencia de una desviación o qué hacer después; evita preguntar "¿cuál es la causa?" del mismo síntoma.
+- Usa otros productos, equipos o etapas (p. ej. espárrago, alcachofa, mango, palta, pimiento, uva, néctares, salsas, pulpas congeladas).
+- Nivel técnico/ingeniería, contexto de plantas agroindustriales del Perú.
+- Exactamente 4 alternativas plausibles, una sola correcta; varía la posición de la correcta. Evita "todas las anteriores".
 - Retroalimentación breve que explique el porqué.`;
 
   const res = await client().beta.messages.create({
     model: MODEL,
-    max_tokens: 8000,
+    max_tokens: 10000,
     output_config: { effort: "low", format: { type: "json_schema", schema: PRACTICE_JSON_SCHEMA } },
     messages: [{ role: "user", content: prompt }],
     ...fallbackParams(),
@@ -205,5 +215,12 @@ Requisitos:
   if (res.stop_reason === "refusal" || res.stop_reason === "max_tokens") throw new Error("Respuesta IA incompleta");
   const text = res.content.map((b) => (b.type === "text" ? b.text : "")).join("");
   const parsed = PracticeSchema.parse(JSON.parse(text));
-  return parsed.questions.slice(0, 6).map((x, i) => ({ id: `ai${i + 1}`, ...x }));
+  // Filtro anti-sesgo: se descartan las preguntas demasiado parecidas a los casos del instrumento
+  const safe = parsed.questions.filter((x) => {
+    const sim = examSimilarity(x.q, x.options[x.answer]);
+    if (sim.score >= SIMILARITY_LIMIT) console.warn(`[practice] descartada por parecido al caso ${sim.n} (${sim.score.toFixed(2)})`);
+    return sim.score < SIMILARITY_LIMIT;
+  });
+  if (safe.length < 3) throw new Error("Muy pocas preguntas superaron el filtro anti-sesgo");
+  return safe.slice(0, 5).map((x, i) => ({ id: `ai${i + 1}`, ...x }));
 }
