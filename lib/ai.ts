@@ -4,8 +4,21 @@ import { CAPSULES, getCapsule, getModule, type Question, PASS_PCT, DAILY_GOAL_MI
 import type { Progress } from "./stats";
 import { examSimilarity, forbiddenScenarios, SIMILARITY_LIMIT } from "./similarity";
 
+import { geminiJSON, geminiStream } from "./gemini";
+export { basicReply } from "./tutor-basic";
+
 export const MODEL = process.env.ANTHROPIC_MODEL || "claude-opus-5-5";
-export const aiEnabled = () => !!process.env.ANTHROPIC_API_KEY;
+
+// Proveedor de IA: Gemini (gratis) si hay GEMINI_API_KEY; Claude si hay ANTHROPIC_API_KEY.
+// AI_PROVIDER=claude|gemini permite forzar uno cuando existen ambas claves.
+export function provider(): "gemini" | "claude" | null {
+  const g = !!process.env.GEMINI_API_KEY, c = !!process.env.ANTHROPIC_API_KEY;
+  const pref = (process.env.AI_PROVIDER || "").toLowerCase();
+  if (pref === "claude" && c) return "claude";
+  if (pref === "gemini" && g) return "gemini";
+  return g ? "gemini" : c ? "claude" : null;
+}
+export const aiEnabled = () => provider() !== null;
 
 let _client: Anthropic | null = null;
 function client() {
@@ -29,7 +42,7 @@ export function learnerContext(name: string, p: Progress) {
   const mods = p.modules
     .map((m) => `- ${mod(m.id)}: ${m.done}/${m.total} cápsulas aprobadas, promedio ${m.avg ?? "sin datos"}%`)
     .join("\n");
-  return `Participante: ${name}
+  return `Participante (nombre de pila): ${name}
 Uso hoy: ${Math.round(p.todaySec / 60)} min (meta ${DAILY_GOAL_MIN} min). Racha: ${p.streak} días.
 Avance por módulo:
 ${mods}
@@ -62,11 +75,19 @@ ${forbiddenScenarios()}`;
 
 export type ChatMsg = { role: "user" | "assistant"; content: string };
 
-export function tutorStream(contextText: string, history: ChatMsg[]): ReadableStream<Uint8Array> {
+export function tutorStream(contextText: string, history: ChatMsg[], fallbackText: string): ReadableStream<Uint8Array> {
+  let sent = 0;
   const enc = new TextEncoder();
   return new ReadableStream({
     async start(controller) {
       try {
+        if (provider() === "gemini") {
+          for await (const t of geminiStream(TUTOR_SYSTEM() + "\n\nDatos actuales del participante:\n" + contextText, history)) {
+            sent += t.length;
+            controller.enqueue(enc.encode(t));
+          }
+          return;
+        }
         const stream = client().beta.messages.stream({
           model: MODEL,
           max_tokens: 4000,
@@ -80,6 +101,7 @@ export function tutorStream(contextText: string, history: ChatMsg[]): ReadableSt
         });
         for await (const ev of stream) {
           if (ev.type === "content_block_delta" && ev.delta.type === "text_delta") {
+            sent += ev.delta.text.length;
             controller.enqueue(enc.encode(ev.delta.text));
           }
         }
@@ -89,46 +111,15 @@ export function tutorStream(contextText: string, history: ChatMsg[]): ReadableSt
         }
       } catch (e) {
         console.error("[tutor] error IA:", e);
+        // Si la IA no respondió (sin cupo gratuito, sin conexión, etc.), contesta el tutor básico
         controller.enqueue(
-          enc.encode("\n\n(El tutor IA no está disponible en este momento. Inténtalo de nuevo en unos minutos.)")
+          enc.encode(sent ? "\n\n(Se interrumpió la respuesta de la IA. Inténtalo de nuevo.)" : fallbackText)
         );
       } finally {
         controller.close();
       }
     },
   });
-}
-
-// ───────── Respuesta básica sin IA (si no hay ANTHROPIC_API_KEY) ─────────
-function norm(s: string) {
-  return s.toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "");
-}
-
-export function basicReply(message: string, p: Progress) {
-  const words = norm(message).split(/[^a-z0-9]+/).filter((w) => w.length > 3);
-  let best = null as null | (typeof CAPSULES)[number];
-  let bestScore = 0;
-  for (const c of CAPSULES) {
-    const text = norm([c.title, c.intro, ...c.points, c.keyFact].join(" "));
-    const score = words.reduce((a, w) => a + (text.includes(w) ? 1 : 0), 0);
-    if (score > bestScore) {
-      bestScore = score;
-      best = c;
-    }
-  }
-  if (!best || bestScore === 0) {
-    const w = p.weak[0];
-    const target = w ? getCapsule(w.id) : getCapsule(p.pending[0]?.id ?? "e1");
-    return `Estoy en **modo básico** (sin conexión a la IA), así que respondo con el contenido de las cápsulas.\n\n${
-      w
-        ? `Te recomiendo reforzar **${target?.title}**: tu último resultado fue ${w.pct}%.`
-        : `Te sugiero continuar con **${target?.title}**.`
-    }\n\n**Idea clave:** ${target?.keyFact}\n\nPrueba preguntarme por un tema concreto, por ejemplo: "vacío en llenado en caliente", "punto de rocío" o "LOTO".`;
-  }
-  return `Estoy en **modo básico** (sin conexión a la IA). Esto es lo esencial sobre **${best.title}**:\n\n${best.points
-    .slice(0, 4)
-    .map((x) => "• " + x)
-    .join("\n")}\n\n**Idea clave:** ${best.keyFact}\n**Error común:** ${best.commonError}\n\nPuedes repasar la cápsula completa y luego generar una práctica de refuerzo.`;
 }
 
 // ───────── Generación de práctica de refuerzo ─────────
@@ -138,7 +129,7 @@ const PracticeSchema = z.object({
       z.object({
         q: z.string().min(10),
         options: z.array(z.string().min(1)).length(4),
-        answer: z.number().int().min(0).max(3),
+        answer: z.coerce.number().int().min(0).max(3),
         why: z.string().min(5),
       })
     )
@@ -205,6 +196,20 @@ Cómo lograr casos similares pero distintos:
 - Exactamente 4 alternativas plausibles, una sola correcta; varía la posición de la correcta. Evita "todas las anteriores".
 - Retroalimentación breve que explique el porqué.`;
 
+  const parsed = PracticeSchema.parse(await generatePracticeJSON(prompt));
+  // Filtro anti-sesgo: se descartan las preguntas demasiado parecidas a los casos del instrumento
+  return filterSafe(parsed.questions);
+}
+
+async function generatePracticeJSON(prompt: string): Promise<unknown> {
+  if (provider() === "gemini") {
+    return geminiJSON(
+      "Eres un diseñador instruccional experto en agroindustria. Respondes SOLO con JSON válido con esta forma: " +
+        '{"questions":[{"q":"enunciado","options":["A","B","C","D"],"answer":0,"why":"retroalimentación"}]}. ' +
+        "answer es el índice 0-3 de la alternativa correcta. Todo en español.",
+      prompt
+    );
+  }
   const res = await client().beta.messages.create({
     model: MODEL,
     max_tokens: 10000,
@@ -214,9 +219,11 @@ Cómo lograr casos similares pero distintos:
   });
   if (res.stop_reason === "refusal" || res.stop_reason === "max_tokens") throw new Error("Respuesta IA incompleta");
   const text = res.content.map((b) => (b.type === "text" ? b.text : "")).join("");
-  const parsed = PracticeSchema.parse(JSON.parse(text));
-  // Filtro anti-sesgo: se descartan las preguntas demasiado parecidas a los casos del instrumento
-  const safe = parsed.questions.filter((x) => {
+  return JSON.parse(text);
+}
+
+function filterSafe(questions: z.infer<typeof PracticeSchema>["questions"]): Question[] {
+  const safe = questions.filter((x) => {
     const sim = examSimilarity(x.q, x.options[x.answer]);
     if (sim.score >= SIMILARITY_LIMIT) console.warn(`[practice] descartada por parecido al caso ${sim.n} (${sim.score.toFixed(2)})`);
     return sim.score < SIMILARITY_LIMIT;

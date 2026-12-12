@@ -10,8 +10,8 @@ Vas a necesitar **4 datos** (variables de entorno):
 | `DATABASE_URL` | Dirección de la base de datos (te la da Neon) | Sí |
 | `ADMIN_PASSWORD` | La clave que tú inventes para entrar a `/admin` | Sí |
 | `SESSION_SECRET` | Un texto largo y aleatorio (40+ caracteres) | Sí |
-| `ANTHROPIC_API_KEY` | Clave de la IA de Claude | Opcional (sin ella, el tutor va en modo básico) |
-| `ANTHROPIC_MODEL` | Modelo de IA. Por defecto `claude-opus-5-5` | Opcional |
+| `GEMINI_API_KEY` | Clave **gratuita** de la IA de Google Gemini | Recomendada (sin IA, el tutor va en modo básico) |
+| `ANTHROPIC_API_KEY` | Clave de Claude (de pago), alternativa a Gemini | Opcional |
 
 ---
 
@@ -30,12 +30,17 @@ Vas a necesitar **4 datos** (variables de entorno):
    `postgresql://neondb_owner:xxxx@ep-xxxx-pooler.us-east-1.aws.neon.tech/neondb?sslmode=require`
 4. Guárdala: es tu `DATABASE_URL`. **No tienes que crear tablas**: la app las crea sola.
 
-## Paso 3 — (Opcional, recomendado) Clave de la IA de Claude
-1. Entra a https://console.anthropic.com y crea una cuenta.
-2. En **Billing**, carga crédito (con 5 USD alcanza para muchas consultas en un piloto).
-3. Ve a **API Keys → Create Key**, ponle nombre `agroaprende` y copia la clave (empieza con `sk-ant-`).
-   Es tu `ANTHROPIC_API_KEY`. Solo se muestra una vez.
-4. *Para gastar menos:* define `ANTHROPIC_MODEL=claude-haiku-5-5` (más económico; las respuestas son algo menos elaboradas).
+## Paso 3 — Activar la IA GRATIS (Google Gemini)
+1. Entra a https://aistudio.google.com/apikey con tu cuenta de Google (Gmail).
+2. Acepta los términos y haz clic en **Create API key** (o "Crear clave de API"). Si te pide un proyecto, elige el que aparece o crea uno.
+3. Copia la clave (empieza con `AIza...`). Es tu `GEMINI_API_KEY`. **No pide tarjeta.**
+4. En Vercel: **Settings → Environment Variables** → agrega `GEMINI_API_KEY` con esa clave → **Save**.
+5. Ve a **Deployments → ⋯ (del último) → Redeploy**. Listo: el aviso de "Modo básico" desaparece.
+
+Datos útiles de la capa gratuita:
+- Tiene un límite de consultas por minuto y por día. Si se alcanza, **la app no falla**: el tutor responde en modo básico y la práctica usa el banco de preguntas, hasta que se renueve el cupo.
+- En la capa gratuita Google puede usar las conversaciones para mejorar sus productos. La app **no envía correos ni apellidos**, solo el nombre de pila y el avance.
+- *Alternativa de pago:* Claude (`ANTHROPIC_API_KEY` desde https://console.anthropic.com). Si pones ambas claves, se usa Gemini salvo que definas `AI_PROVIDER=claude`.
 
 ## Paso 4 — Publicar en Vercel
 1. Entra a https://vercel.com → **Sign Up** con tu cuenta de GitHub.
@@ -45,14 +50,14 @@ Vas a necesitar **4 datos** (variables de entorno):
    - `DATABASE_URL` → la de Neon
    - `ADMIN_PASSWORD` → la clave que inventes (ej. `Tesis-UPAO-2026!`)
    - `SESSION_SECRET` → un texto largo al azar (puedes generarlo en https://1password.com/password-generator, 40+ caracteres)
-   - `ANTHROPIC_API_KEY` → la de Anthropic (si la tienes)
+   - `GEMINI_API_KEY` → la de Google AI Studio (gratis)
 5. Clic en **Deploy**. En 1–2 minutos te dará una dirección como `https://agroaprende.vercel.app`.
 
 ## Paso 5 — Verificar
 1. Abre la dirección en el celular: ingresa con nombre, apellido y correo. Debe aparecer tu código `AGRO-0001`.
 2. Haz una cápsula y su cuestionario.
 3. Entra a `https://TU-DIRECCION/admin` con tu `ADMIN_PASSWORD`: debes verte en la tabla.
-4. En **Tutor IA**: si ves el aviso "Modo básico", falta `ANTHROPIC_API_KEY` (o no se volvió a desplegar después de agregarla).
+4. En **Tutor IA**: si ves el aviso "Modo básico", falta `GEMINI_API_KEY` (o no se volvió a desplegar después de agregarla).
 
 > **Si cambias una variable en Vercel**, ve a **Deployments → ⋯ → Redeploy** para que tome efecto.
 
@@ -70,7 +75,7 @@ y su base de datos gratuita **vence a los 30 días**. Por eso, usa igualmente **
 1. Pasos 1, 2 y 3 iguales.
 2. Entra a https://render.com con tu GitHub → **New → Blueprint** → elige el repositorio `agroaprende`.
    Render lee el archivo `render.yaml`.
-3. Te pedirá `DATABASE_URL`, `ADMIN_PASSWORD` y `ANTHROPIC_API_KEY`. `SESSION_SECRET` se genera solo.
+3. Te pedirá `DATABASE_URL`, `ADMIN_PASSWORD`, `GEMINI_API_KEY` y `ANTHROPIC_API_KEY` (esta puedes dejarla vacía). `SESSION_SECRET` se genera solo.
 4. **Apply**. Al terminar te da una dirección `https://agroaprende.onrender.com`.
 
 ---
@@ -86,5 +91,5 @@ En `/admin → Exportar datos` descargas en CSV (se abre en Excel):
 |---|---|
 | "No pudimos conectar con la base de datos" | Revisa `DATABASE_URL` en Vercel (que termine en `?sslmode=require`) y vuelve a desplegar. |
 | `/admin` dice "Configura la variable ADMIN_PASSWORD" | Agrega la variable y haz Redeploy. |
-| Tutor en "modo básico" | Falta `ANTHROPIC_API_KEY` o no tiene saldo en console.anthropic.com. |
+| Tutor en "modo básico" | Falta `GEMINI_API_KEY` (o no hiciste Redeploy después de agregarla). |
 | A todos se les cerró la sesión | Cambiaste `SESSION_SECRET`. Es normal: vuelven a ingresar con su correo y conservan su avance. |

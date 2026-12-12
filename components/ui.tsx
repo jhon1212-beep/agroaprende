@@ -60,7 +60,7 @@ export function UsageChart({ data, goalMin }: { data: { day: string; seconds: nu
 
 // Formato muy simple para textos del tutor: **negrita** y viñetas
 export function RichText({ text }: { text: string }) {
-  const lines = text.split("\n");
+  const lines = text.split("\n").filter((l) => !/^(ref|tema):[a-z0-9]+$/.test(l.trim()));
   return (
     <>
       {lines.map((line, i) => {

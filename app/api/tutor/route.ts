@@ -31,8 +31,14 @@ export async function POST(req: Request) {
     await q("INSERT INTO tutor_messages (user_id, role, content) VALUES ($1,'user',$2)", [u.id, text]);
     const progress = await getProgress(u.id);
 
+    const firstName = u.first_name.split(" ")[0];
+    const last = await q<{ content: string }>(
+      "SELECT content FROM tutor_messages WHERE user_id=$1 AND role='assistant' ORDER BY id DESC OFFSET 0 LIMIT 1",
+      [u.id]
+    );
+    const basic = basicReply(text, progress, firstName, last[0]?.content ?? "");
     if (!aiEnabled()) {
-      const reply = basicReply(text, progress);
+      const reply = basic;
       await q("INSERT INTO tutor_messages (user_id, role, content) VALUES ($1,'assistant',$2)", [u.id, reply]);
       return new Response(reply, { headers: { "Content-Type": "text/plain; charset=utf-8" } });
     }
@@ -51,8 +57,8 @@ export async function POST(req: Request) {
     }
     while (history.length && history[0].role !== "user") history.shift();
 
-    const ctx = learnerContext(`${u.first_name} ${u.last_name}`, progress);
-    const upstream = tutorStream(ctx, history);
+    const ctx = learnerContext(firstName, progress);
+    const upstream = tutorStream(ctx, history, basic);
     // Guardamos la respuesta completa al terminar el streaming
     let full = "";
     const dec = new TextDecoder();
